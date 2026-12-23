@@ -77,6 +77,143 @@ void main() {
       await pumpApp(tester, location: '/nope');
       expect(find.text('没有这个页面'), findsOneWidget);
     });
+
+    testWidgets('groups devices by online/offline and toggles flat list', (
+      tester,
+    ) async {
+      final connection = FakeConnection(
+        devices: const [
+          MockTarget('off-1', 'Alpha Offline', online: false),
+          MockTarget('on-2', 'Beta Phone'),
+          MockTarget('on-1', 'Alpha Phone'),
+          MockTarget('off-2', 'Gamma Offline', online: false),
+        ],
+      );
+      addTearDown(connection.dispose);
+      await pumpApp(tester, connection: connection);
+
+      // Grouped by default: online group appears before offline group.
+      expect(find.byKey(const Key('device-group-online')), findsOneWidget);
+      expect(find.byKey(const Key('device-group-offline')), findsOneWidget);
+      final onlineHeaderY = tester
+          .getTopLeft(find.byKey(const Key('device-group-online')))
+          .dy;
+      final offlineHeaderY = tester
+          .getTopLeft(find.byKey(const Key('device-group-offline')))
+          .dy;
+      final alphaPhoneY = tester.getTopLeft(find.text('Alpha Phone')).dy;
+      final betaPhoneY = tester.getTopLeft(find.text('Beta Phone')).dy;
+      final alphaOfflineY = tester.getTopLeft(find.text('Alpha Offline')).dy;
+      expect(onlineHeaderY, lessThan(alphaPhoneY));
+      expect(alphaPhoneY, lessThan(betaPhoneY));
+      expect(betaPhoneY, lessThan(offlineHeaderY));
+      expect(offlineHeaderY, lessThan(alphaOfflineY));
+
+      // Collapsing offline group hides offline rows while keeping online rows.
+      await tapKey(tester, const Key('device-group-offline'));
+      expect(find.text('Alpha Offline'), findsNothing);
+      expect(find.text('Gamma Offline'), findsNothing);
+      expect(find.text('Alpha Phone'), findsOneWidget);
+      expect(find.byIcon(Icons.unfold_more), findsOneWidget);
+
+      // Expanding restores them.
+      await tapKey(tester, const Key('device-group-offline'));
+      expect(find.text('Alpha Offline'), findsOneWidget);
+
+      // Switching grouping off renders a flat list without group headers.
+      await tapKey(tester, const Key('device-group-toggle'));
+      expect(find.byKey(const Key('device-group-online')), findsNothing);
+      expect(find.byKey(const Key('device-group-offline')), findsNothing);
+      expect(find.text('全部设备'), findsOneWidget);
+      expect(find.text('Alpha Offline'), findsOneWidget);
+      expect(find.text('Alpha Phone'), findsOneWidget);
+      // In flat mode, devices sort deterministically by name.
+      expect(
+        tester.getTopLeft(find.text('Alpha Offline')).dy,
+        lessThan(tester.getTopLeft(find.text('Alpha Phone')).dy),
+      );
+    });
+
+    testWidgets(
+      'searches by deviceName and deviceId orthogonally with grouping',
+      (tester) async {
+        final connection = FakeConnection(
+          devices: const [
+            MockTarget('ios-qa-01', 'iPhone 15 Pro'),
+            MockTarget('android-dev-02', 'Pixel QA'),
+            MockTarget('ios-old-99', '旧测试机', online: false),
+          ],
+        );
+        addTearDown(connection.dispose);
+        await pumpApp(tester, connection: connection);
+
+        // Search by deviceId substring across both online and offline groups.
+        await tester.enterText(find.byKey(const Key('device-search')), 'IOS');
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('device-group-online')), findsOneWidget);
+        expect(find.byKey(const Key('device-group-offline')), findsOneWidget);
+        expect(find.text('1 / 2'), findsOneWidget);
+        expect(find.text('1 / 1'), findsOneWidget);
+        expect(
+          find.textContaining('iPhone 15 Pro', findRichText: true),
+          findsOneWidget,
+        );
+        expect(find.textContaining('旧测试机', findRichText: true), findsOneWidget);
+        expect(
+          find.textContaining('Pixel QA', findRichText: true),
+          findsNothing,
+        );
+
+        // Toggling grouping off preserves the active search query.
+        await tapKey(tester, const Key('device-group-toggle'));
+        expect(find.byKey(const Key('device-group-online')), findsNothing);
+        expect(find.byKey(const Key('device-group-offline')), findsNothing);
+        expect(find.text('匹配设备'), findsOneWidget);
+        expect(find.text('2 / 3'), findsOneWidget);
+        expect(
+          find.textContaining('iPhone 15 Pro', findRichText: true),
+          findsOneWidget,
+        );
+        expect(find.textContaining('旧测试机', findRichText: true), findsOneWidget);
+        expect(
+          find.textContaining('Pixel QA', findRichText: true),
+          findsNothing,
+        );
+
+        // Toggling grouping back on keeps search results grouped.
+        await tapKey(tester, const Key('device-group-toggle'));
+        expect(find.byKey(const Key('device-group-online')), findsOneWidget);
+        expect(find.byKey(const Key('device-group-offline')), findsOneWidget);
+
+        // Search matching only online devices hides empty offline group.
+        await tester.enterText(
+          find.byKey(const Key('device-search')),
+          'pixel dev-02',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('device-group-online')), findsOneWidget);
+        expect(find.byKey(const Key('device-group-offline')), findsNothing);
+        expect(find.text('1 / 2'), findsOneWidget);
+        expect(
+          find.textContaining('Pixel QA', findRichText: true),
+          findsOneWidget,
+        );
+
+        // Unmatched query shows empty state and clear button restores all devices.
+        await tester.enterText(
+          find.byKey(const Key('device-search')),
+          'no-such-device',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('没有匹配的设备'), findsOneWidget);
+        await tapKey(tester, const Key('device-search-reset'));
+        expect(find.text('iPhone 15 Pro'), findsOneWidget);
+        expect(find.text('Pixel QA'), findsOneWidget);
+        expect(find.text('旧测试机'), findsOneWidget);
+        expect(find.byKey(const Key('device-group-online')), findsOneWidget);
+        expect(find.byKey(const Key('device-group-offline')), findsOneWidget);
+      },
+    );
   });
 
   group('recording library', () {

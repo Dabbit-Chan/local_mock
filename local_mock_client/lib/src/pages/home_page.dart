@@ -100,50 +100,524 @@ class _ColumnHeader extends StatelessWidget {
   }
 }
 
-class _DeviceColumn extends StatelessWidget {
+class _DeviceColumn extends StatefulWidget {
   const _DeviceColumn({required this.connection});
 
   final MockConnection connection;
 
   @override
+  State<_DeviceColumn> createState() => _DeviceColumnState();
+}
+
+class _DeviceColumnState extends State<_DeviceColumn> {
+  final _query = TextEditingController();
+  final _scroll = ScrollController();
+  bool _grouped = true;
+  bool _onlineExpanded = true;
+  bool _offlineExpanded = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _query.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _query.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  static List<String> _searchTokens(String raw) {
+    final trimmed = raw.trim().toLowerCase();
+    if (trimmed.isEmpty) return const [];
+    return trimmed.split(RegExp(r'\s+'));
+  }
+
+  static bool _matchesDevice(MockTarget device, List<String> tokens) {
+    if (tokens.isEmpty) return true;
+    final name = device.name.toLowerCase();
+    final id = device.id.toLowerCase();
+    return tokens.every((token) => name.contains(token) || id.contains(token));
+  }
+
+  static int _compareDevices(MockTarget a, MockTarget b) {
+    final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    if (byName != 0) return byName;
+    final byId = a.id.toLowerCase().compareTo(b.id.toLowerCase());
+    if (byId != 0) return byId;
+    return a.id.compareTo(b.id);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final connection = widget.connection;
     final devices = connection.targets;
-    final online = devices.where((d) => d.online).length;
+    final totalOnline = devices.where((d) => d.online).length;
+    final totalOffline = devices.length - totalOnline;
+    final tokens = _searchTokens(_query.text);
+    final hasQuery = tokens.isNotEmpty;
+    final matched = [
+      for (final device in devices)
+        if (_matchesDevice(device, tokens)) device,
+    ]..sort(_compareDevices);
+
     final summary = !connection.connected
         ? connection.status
         : devices.isEmpty
         ? '还没有 App 连接到 ${pageOrigin()}'
-        : '$online 台在线${devices.length > online ? ' · ${devices.length - online} 台离线' : ''}'
+        : '$totalOnline 台在线${totalOffline > 0 ? ' · $totalOffline 台离线' : ''}'
               ' · 选择一台设备进入调试';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _ColumnHeader(index: '01', title: '设备', summary: summary),
         const Hairline(strong: true),
+        if (connection.connected && devices.isNotEmpty)
+          _DeviceToolbar(
+            controller: _query,
+            grouped: _grouped,
+            onToggleGrouped: () => setState(() => _grouped = !_grouped),
+          ),
         Expanded(
           child: !connection.connected
               ? _RelayOffline(connection: connection)
               : devices.isEmpty
               ? const _ConnectGuide()
-              : ListView.separated(
-                  itemCount: devices.length,
-                  separatorBuilder: (_, _) => const Hairline(),
-                  itemBuilder: (context, index) => _DeviceRow(
-                    device: devices[index],
-                    connection: connection,
+              : matched.isEmpty
+              ? EmptyState(
+                  title: '没有匹配的设备',
+                  body:
+                      '共 ${devices.length} 台设备，没有名称或 ID 包含'
+                      '「${_query.text.trim()}」的设备。',
+                  action: OutlinedButton(
+                    key: const Key('device-search-reset'),
+                    onPressed: _query.clear,
+                    child: const Text('清除搜索'),
                   ),
+                )
+              : _buildDeviceList(
+                  connection: connection,
+                  matched: matched,
+                  totalCount: devices.length,
+                  tokens: tokens,
+                  hasQuery: hasQuery,
+                  totalOnline: totalOnline,
+                  totalOffline: totalOffline,
                 ),
         ),
       ],
     );
   }
+
+  Widget _buildDeviceList({
+    required MockConnection connection,
+    required List<MockTarget> matched,
+    required int totalCount,
+    required List<String> tokens,
+    required bool hasQuery,
+    required int totalOnline,
+    required int totalOffline,
+  }) {
+    if (!_grouped) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _ListCaption(
+            label: hasQuery ? '匹配设备' : '全部设备',
+            count: hasQuery ? '${matched.length} / $totalCount' : '$totalCount',
+          ),
+          const Hairline(),
+          Expanded(
+            child: Scrollbar(
+              controller: _scroll,
+              child: ListView.separated(
+                controller: _scroll,
+                primary: false,
+                itemCount: matched.length,
+                separatorBuilder: (_, _) => const Hairline(),
+                itemBuilder: (context, index) => _DeviceRow(
+                  device: matched[index],
+                  connection: connection,
+                  highlightTokens: tokens,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final onlineDevices = [
+      for (final device in matched)
+        if (device.online) device,
+    ];
+    final offlineDevices = [
+      for (final device in matched)
+        if (!device.online) device,
+    ];
+
+    final children = <Widget>[];
+    void addGroup({
+      required bool online,
+      required List<MockTarget> items,
+      required int total,
+      required bool expanded,
+      required VoidCallback onToggle,
+    }) {
+      if (items.isEmpty) return;
+      if (children.isNotEmpty) {
+        children.add(const SizedBox(height: Space.xl));
+      }
+      children
+        ..add(
+          _DeviceGroupHeader(
+            key: Key(online ? 'device-group-online' : 'device-group-offline'),
+            online: online,
+            count: hasQuery ? '${items.length} / $total' : '${items.length}',
+            expanded: expanded,
+            onToggle: onToggle,
+          ),
+        )
+        ..add(const Hairline());
+      if (expanded) {
+        for (var i = 0; i < items.length; i++) {
+          if (i > 0) children.add(const Hairline());
+          children.add(
+            _DeviceRow(
+              device: items[i],
+              connection: connection,
+              highlightTokens: tokens,
+            ),
+          );
+        }
+        children.add(const Hairline());
+      }
+    }
+
+    addGroup(
+      online: true,
+      items: onlineDevices,
+      total: totalOnline,
+      expanded: _onlineExpanded,
+      onToggle: () => setState(() => _onlineExpanded = !_onlineExpanded),
+    );
+    addGroup(
+      online: false,
+      items: offlineDevices,
+      total: totalOffline,
+      expanded: _offlineExpanded,
+      onToggle: () => setState(() => _offlineExpanded = !_offlineExpanded),
+    );
+
+    return Scrollbar(
+      controller: _scroll,
+      child: ListView(
+        controller: _scroll,
+        primary: false,
+        padding: const EdgeInsets.only(bottom: Space.xl),
+        children: children,
+      ),
+    );
+  }
+}
+
+class _DeviceToolbar extends StatelessWidget {
+  const _DeviceToolbar({
+    required this.controller,
+    required this.grouped,
+    required this.onToggleGrouped,
+  });
+
+  final TextEditingController controller;
+  final bool grouped;
+  final VoidCallback onToggleGrouped;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Space.gutter,
+        Space.l,
+        Space.gutter,
+        Space.m,
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('device-search'),
+                controller: controller,
+                style: mono(context, size: 12.5),
+                decoration: InputDecoration(
+                  hintText: '搜索：设备名称或 ID',
+                  prefixIcon: const Icon(Icons.search, size: 16),
+                  prefixIconConstraints: const BoxConstraints(minWidth: 36),
+                  suffixIcon: controller.text.isEmpty
+                      ? null
+                      : ToolButton(
+                          key: const Key('device-search-clear'),
+                          icon: Icons.close,
+                          tooltip: '清除搜索',
+                          onPressed: controller.clear,
+                        ),
+                ),
+              ),
+            ),
+            const SizedBox(width: Space.s),
+            _GroupFilterChip(grouped: grouped, onTap: onToggleGrouped),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Rectangular toggle chip matching `TrafficList._FilterChip`.
+class _GroupFilterChip extends StatelessWidget {
+  const _GroupFilterChip({required this.grouped, required this.onTap});
+
+  final bool grouped;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Tooltip(
+      message: grouped ? '已按在线 / 离线分组，点击切换平铺' : '按在线和离线分组显示设备',
+      child: Semantics(
+        toggled: grouped,
+        button: true,
+        label: '按状态分组',
+        child: InkWell(
+          key: const Key('device-group-toggle'),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: grouped ? p.ink : Colors.transparent,
+              border: Border.all(color: grouped ? p.ink : p.rule),
+            ),
+            child: Text(
+              '按状态分组',
+              style: context.text.labelLarge!.copyWith(
+                color: grouped ? p.paper : p.ink,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ListCaption extends StatelessWidget {
+  const _ListCaption({required this.label, required this.count});
+
+  final String label;
+  final String count;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return SizedBox(
+      height: 34,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: Space.gutter),
+        child: Row(
+          children: [
+            Eyebrow(label),
+            const SizedBox(width: 6),
+            Text(
+              count,
+              style: context.text.labelSmall!.copyWith(color: p.faint),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DeviceGroupHeader extends StatefulWidget {
+  const _DeviceGroupHeader({
+    super.key,
+    required this.online,
+    required this.count,
+    required this.expanded,
+    required this.onToggle,
+  });
+
+  final bool online;
+  final String count;
+  final bool expanded;
+  final VoidCallback onToggle;
+
+  @override
+  State<_DeviceGroupHeader> createState() => _DeviceGroupHeaderState();
+}
+
+class _DeviceGroupHeaderState extends State<_DeviceGroupHeader> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final label = widget.online ? '在线设备' : '离线设备';
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      cursor: SystemMouseCursors.click,
+      child: Semantics(
+        button: true,
+        expanded: widget.expanded,
+        label: '$label ${widget.count}',
+        child: FocusableActionDetector(
+          actions: {
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                widget.onToggle();
+                return null;
+              },
+            ),
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onToggle,
+            child: Container(
+              height: 34,
+              color: _hover ? p.hover : Colors.transparent,
+              padding: const EdgeInsets.symmetric(horizontal: Space.gutter),
+              child: Row(
+                children: [
+                  Eyebrow(label, color: widget.online ? p.ink : p.muted),
+                  const SizedBox(width: 6),
+                  Text(
+                    widget.count,
+                    style: context.text.labelSmall!.copyWith(color: p.faint),
+                  ),
+                  const Spacer(),
+                  Tooltip(
+                    message: widget.expanded ? '折叠$label' : '展开$label',
+                    child: Icon(
+                      widget.expanded ? Icons.unfold_less : Icons.unfold_more,
+                      size: 16,
+                      color: p.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HighlightedText extends StatelessWidget {
+  const _HighlightedText(
+    this.text, {
+    required this.tokens,
+    required this.style,
+  });
+
+  final String text;
+  final List<String> tokens;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    if (tokens.isEmpty) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    final lower = text.toLowerCase();
+    if (lower.length != text.length) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    final ranges = <({int start, int end})>[];
+    for (final token in tokens) {
+      if (token.isEmpty) continue;
+      var from = 0;
+      while (true) {
+        final index = lower.indexOf(token, from);
+        if (index == -1) break;
+        ranges.add((start: index, end: index + token.length));
+        from = index + token.length;
+      }
+    }
+    if (ranges.isEmpty) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    ranges.sort((a, b) => a.start.compareTo(b.start));
+    final merged = <({int start, int end})>[];
+    for (final range in ranges) {
+      if (merged.isEmpty || range.start > merged.last.end) {
+        merged.add(range);
+      } else if (range.end > merged.last.end) {
+        merged[merged.length - 1] = (start: merged.last.start, end: range.end);
+      }
+    }
+    final p = context.palette;
+    final highlightStyle = style.copyWith(
+      color: p.ink,
+      backgroundColor: p.selected,
+    );
+    final spans = <TextSpan>[];
+    var cursor = 0;
+    for (final range in merged) {
+      if (range.start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, range.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: text.substring(range.start, range.end),
+          style: highlightStyle,
+        ),
+      );
+      cursor = range.end;
+    }
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor)));
+    }
+    return Text.rich(
+      TextSpan(style: style, children: spans),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
 }
 
 class _DeviceRow extends StatelessWidget {
-  const _DeviceRow({required this.device, required this.connection});
+  const _DeviceRow({
+    required this.device,
+    required this.connection,
+    this.highlightTokens = const [],
+  });
 
   final MockTarget device;
   final MockConnection connection;
+  final List<String> highlightTokens;
 
   @override
   Widget build(BuildContext context) {
@@ -166,14 +640,19 @@ class _DeviceRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                _HighlightedText(
                   device.name,
+                  tokens: highlightTokens,
                   style: context.text.headlineSmall!.copyWith(
                     color: device.online ? p.ink : p.muted,
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(device.id, style: mono(context, size: 12, color: p.muted)),
+                _HighlightedText(
+                  device.id,
+                  tokens: highlightTokens,
+                  style: mono(context, size: 12, color: p.muted),
+                ),
               ],
             ),
           ),
